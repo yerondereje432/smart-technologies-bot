@@ -32,11 +32,11 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))  # Your Telegram user ID
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
 FREE_DAILY_LIMIT = 10
-PREMIUM_PRICE_BIRR = 50  # Monthly price in Birr
-YOUR_TELEBIRR_NUMBER = os.getenv("TELEBIRR_NUMBER", "0912345678")  # Your Telebirr number
+PREMIUM_PRICE_BIRR = 50
+YOUR_TELEBIRR_NUMBER = os.getenv("TELEBIRR_NUMBER", "0912345678")
 
 SYSTEM_PROMPT = """You are SmartBot, an enthusiastic and friendly AI tutor for the Smart Technologies channel.
 Your mission is to educate students (ages 13-25) about future technologies including AI, robotics, space exploration, innovation, and digital technology.
@@ -203,6 +203,15 @@ def get_all_users():
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+PREMIUM_UPSELL = (
+    "💎 Upgrade to SmartBot Premium!\n\n"
+    f"For just {PREMIUM_PRICE_BIRR} Birr/month you get:\n"
+    "✅ Unlimited AI questions\n"
+    "✅ Never hit a limit again\n"
+    "✅ Support Smart Technologies\n\n"
+    "Type /premium to upgrade now! 🚀"
+)
+
 def ask_gemini(prompt: str) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
     body = {
@@ -212,7 +221,7 @@ def ask_gemini(prompt: str) -> str:
     response = requests.post(url, json=body)
     data = response.json()
     if "candidates" not in data:
-        return f"⚠️ AI error: {data.get('error', {}).get('message', 'Unknown error')}"
+        return "RATE_LIMIT"
     return data["candidates"][0]["content"]["parts"][0]["text"]
 
 def limit_reached_message() -> str:
@@ -220,8 +229,7 @@ def limit_reached_message() -> str:
         "⛔ You have used all 10 free questions for today!\n\n"
         "Your limit resets tomorrow.\n\n"
         "🌟 Want unlimited questions?\n"
-        "Upgrade to SmartBot Premium for just "
-        f"{PREMIUM_PRICE_BIRR} Birr/month!\n\n"
+        f"Upgrade to SmartBot Premium for just {PREMIUM_PRICE_BIRR} Birr/month!\n\n"
         "Type /premium to learn how to upgrade! 💎"
     )
 
@@ -240,6 +248,14 @@ def build_quiz_keyboard(index: int) -> InlineKeyboardMarkup:
         for i, opt in enumerate(q["options"])
     ]
     return InlineKeyboardMarkup(buttons)
+
+async def send_gemini_response(reply_func, prompt: str):
+    """Call Gemini and send response, showing premium upsell on rate limit."""
+    result = ask_gemini(prompt)
+    if result == "RATE_LIMIT":
+        await reply_func(PREMIUM_UPSELL)
+    else:
+        await reply_func(result)
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
 
@@ -321,25 +337,23 @@ async def premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"1. Send {PREMIUM_PRICE_BIRR} Birr to Telebirr:\n"
         f"   📱 {YOUR_TELEBIRR_NUMBER}\n"
         f"   Name: Yeron Dereje\n\n"
-        f"2. Send your payment screenshot to @SmartTechSupport on Telegram\n\n"
+        "2. Send your payment screenshot to @SmartTechSupport on Telegram\n\n"
         f"3. Include your Telegram ID: {user.id}\n\n"
         "4. We will activate your premium within 24 hours!\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "Questions? Contact @SmartTechSupport 📩"
     )
 
-# ── Admin Commands ─────────────────────────────────────────────────────────────
+# ── Admin Commands ────────────────────────────────────────────────────────────
 
 async def upgrade_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if user.id != ADMIN_ID:
         await update.message.reply_text("⛔ You are not authorized to use this command.")
         return
-
     if not context.args:
         await update.message.reply_text("Usage: /upgrade [user_id]")
         return
-
     try:
         target_id = int(context.args[0])
         success = upgrade_to_premium(target_id)
@@ -363,11 +377,9 @@ async def downgrade_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.id != ADMIN_ID:
         await update.message.reply_text("⛔ You are not authorized to use this command.")
         return
-
     if not context.args:
         await update.message.reply_text("Usage: /downgrade [user_id]")
         return
-
     try:
         target_id = int(context.args[0])
         downgrade_from_premium(target_id)
@@ -380,18 +392,15 @@ async def list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.id != ADMIN_ID:
         await update.message.reply_text("⛔ You are not authorized to use this command.")
         return
-
     users = get_all_users()
     if not users:
         await update.message.reply_text("No users yet.")
         return
-
     text = f"👥 All Users ({len(users)} total)\n\n"
-    for u in users[:20]:  # Show max 20
+    for u in users[:20]:
         uid, username, first_name, questions, is_premium = u
         plan = "💎 Premium" if is_premium else "🆓 Free"
         text += f"{plan} | {first_name} (@{username})\nID: {uid} | Questions today: {questions}\n\n"
-
     await update.message.reply_text(text)
 
 # ── Bot Handlers ──────────────────────────────────────────────────────────────
@@ -423,7 +432,7 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.message.reply_text(f"🔍 Thinking... ({remaining - 1} questions left today)")
     increment_question_count(user.id)
-    await update.message.reply_text(ask_gemini(question))
+    await send_gemini_response(update.message.reply_text, question)
 
 async def fact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -434,8 +443,8 @@ async def fact(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.message.reply_text("⚡ Loading a mind-blowing fact...")
     increment_question_count(user.id)
-    result = ask_gemini("Give me one surprising tech fact. Start with an emoji. Keep it 3-5 sentences. No markdown symbols.")
-    await update.message.reply_text(result)
+    await send_gemini_response(update.message.reply_text,
+        "Give me one surprising tech fact. Start with an emoji. Keep it 3-5 sentences. No markdown symbols.")
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -446,7 +455,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.message.reply_text(f"💭 Thinking... ({remaining - 1} questions left today)")
     increment_question_count(user.id)
-    await update.message.reply_text(ask_gemini(update.message.text))
+    await send_gemini_response(update.message.reply_text, update.message.text)
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -469,8 +478,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Include: a one-line definition, 3 key points, a real-world use, and what the future holds. "
             "Do not use markdown symbols like ** or ##."
         )
-        back_btn = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Topics", callback_data="back:topics")]])
-        await query.edit_message_text(f"📚 {topic_name}\n\n{lesson}", reply_markup=back_btn)
+        if lesson == "RATE_LIMIT":
+            back_btn = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Topics", callback_data="back:topics")]])
+            await query.edit_message_text(PREMIUM_UPSELL, reply_markup=back_btn)
+        else:
+            back_btn = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Topics", callback_data="back:topics")]])
+            await query.edit_message_text(f"📚 {topic_name}\n\n{lesson}", reply_markup=back_btn)
 
     elif data.startswith("quiz:") and data.count(":") == 2:
         _, q_index, chosen = data.split(":")
