@@ -1,7 +1,7 @@
 """
 Smart Technologies Telegram Bot
 AI-powered educational bot using Google Gemini (Free)
-With SQLite user tracking and daily question limits
+With SQLite user tracking, daily question limits, and manual premium system
 """
 
 import os
@@ -10,7 +10,7 @@ import random
 import requests
 import asyncio
 import sqlite3
-from datetime import datetime, date
+from datetime import date
 from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -32,8 +32,11 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))  # Your Telegram user ID
 
 FREE_DAILY_LIMIT = 10
+PREMIUM_PRICE_BIRR = 50  # Monthly price in Birr
+YOUR_TELEBIRR_NUMBER = os.getenv("TELEBIRR_NUMBER", "0912345678")  # Your Telebirr number
 
 SYSTEM_PROMPT = """You are SmartBot, an enthusiastic and friendly AI tutor for the Smart Technologies channel.
 Your mission is to educate students (ages 13-25) about future technologies including AI, robotics, space exploration, innovation, and digital technology.
@@ -107,19 +110,12 @@ def init_db():
             first_name TEXT,
             questions_today INTEGER DEFAULT 0,
             last_question_date TEXT,
-            is_premium INTEGER DEFAULT 0
+            is_premium INTEGER DEFAULT 0,
+            premium_expiry TEXT
         )
     """)
     conn.commit()
     conn.close()
-
-def get_user(user_id: int):
-    conn = sqlite3.connect("users.db")
-    c = conn.cursor()
-    c.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
-    user = c.fetchone()
-    conn.close()
-    return user
 
 def register_user(user_id: int, username: str, first_name: str):
     conn = sqlite3.connect("users.db")
@@ -131,8 +127,7 @@ def register_user(user_id: int, username: str, first_name: str):
     conn.commit()
     conn.close()
 
-def can_ask_question(user_id: int) -> tuple[bool, int]:
-    """Returns (can_ask, remaining_questions)"""
+def can_ask_question(user_id: int) -> tuple:
     conn = sqlite3.connect("users.db")
     c = conn.cursor()
     c.execute("SELECT questions_today, last_question_date, is_premium FROM users WHERE user_id = ?", (user_id,))
@@ -147,7 +142,6 @@ def can_ask_question(user_id: int) -> tuple[bool, int]:
     if is_premium:
         return True, 999
 
-    # Reset count if it's a new day
     if last_date != str(date.today()):
         reset_daily_count(user_id)
         return True, FREE_DAILY_LIMIT
@@ -179,6 +173,34 @@ def reset_daily_count(user_id: int):
     conn.commit()
     conn.close()
 
+def upgrade_to_premium(user_id: int) -> bool:
+    conn = sqlite3.connect("users.db")
+    c = conn.cursor()
+    c.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
+    exists = c.fetchone()
+    if not exists:
+        conn.close()
+        return False
+    c.execute("UPDATE users SET is_premium = 1 WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+    return True
+
+def downgrade_from_premium(user_id: int):
+    conn = sqlite3.connect("users.db")
+    c = conn.cursor()
+    c.execute("UPDATE users SET is_premium = 0 WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+
+def get_all_users():
+    conn = sqlite3.connect("users.db")
+    c = conn.cursor()
+    c.execute("SELECT user_id, username, first_name, questions_today, is_premium FROM users ORDER BY is_premium DESC")
+    users = c.fetchall()
+    conn.close()
+    return users
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def ask_gemini(prompt: str) -> str:
@@ -193,13 +215,14 @@ def ask_gemini(prompt: str) -> str:
         return f"⚠️ AI error: {data.get('error', {}).get('message', 'Unknown error')}"
     return data["candidates"][0]["content"]["parts"][0]["text"]
 
-def limit_reached_message(user_id: int) -> str:
+def limit_reached_message() -> str:
     return (
-        "⛔ You've used all 10 free questions for today!\n\n"
-        "Your limit resets tomorrow at midnight.\n\n"
-        "🌟 Coming soon: SmartBot Premium\n"
-        "Get unlimited questions via Telebirr payment!\n"
-        "Stay tuned for the announcement. 🚀"
+        "⛔ You have used all 10 free questions for today!\n\n"
+        "Your limit resets tomorrow.\n\n"
+        "🌟 Want unlimited questions?\n"
+        "Upgrade to SmartBot Premium for just "
+        f"{PREMIUM_PRICE_BIRR} Birr/month!\n\n"
+        "Type /premium to learn how to upgrade! 💎"
     )
 
 def build_topic_keyboard() -> InlineKeyboardMarkup:
@@ -224,7 +247,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register_user(user.id, user.username or "", user.first_name)
     await update.message.reply_text(
-        f"👋 Welcome, {user.first_name}! I'm SmartTechBot — your AI tech tutor! 🚀\n\n"
+        f"👋 Welcome, {user.first_name}! I'm SmartBot — your AI tech tutor! 🚀\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "👨‍💼 A message from our Founder & CEO:\n\n"
         "Hi! I'm Yeron Dereje, Founder & CEO of Smart Technologies. "
@@ -233,12 +256,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "I hope this becomes your go-to learning companion! 🌍✨\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         f"You have {FREE_DAILY_LIMIT} free questions per day.\n\n"
-        "Here's what SmartTechBot can do:\n\n"
         "🔹 /learn — Browse technology topics\n"
         "🔹 /quiz — Test your tech knowledge\n"
         "🔹 /ask — Ask me anything about tech\n"
         "🔹 /fact — Get a random tech fact\n"
         "🔹 /status — Check your daily usage\n"
+        "🔹 /premium — Upgrade for unlimited access\n"
         "🔹 /help — Show all commands\n\n"
         "Or just type any question and I'll answer it! 💬"
     )
@@ -251,6 +274,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "❓ /ask [question] — Ask anything\n"
         "⚡ /fact — Random tech fact\n"
         "📊 /status — Check daily usage\n"
+        "💎 /premium — Upgrade to premium\n"
         "🏠 /start — Welcome screen\n\n"
         "Powered by Gemini AI • Smart Technologies"
     )
@@ -259,12 +283,118 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register_user(user.id, user.username or "", user.first_name)
     can_ask, remaining = can_ask_question(user.id)
+
+    conn = sqlite3.connect("users.db")
+    c = conn.cursor()
+    c.execute("SELECT is_premium FROM users WHERE user_id = ?", (user.id,))
+    row = c.fetchone()
+    conn.close()
+    is_premium = row[0] if row else 0
+
+    if is_premium:
+        await update.message.reply_text(
+            "📊 Your Status\n\n"
+            "💎 Plan: PREMIUM\n"
+            "Questions: Unlimited\n\n"
+            "Thank you for supporting Smart Technologies! 🙏"
+        )
+    else:
+        await update.message.reply_text(
+            f"📊 Your Status\n\n"
+            f"🆓 Plan: Free\n"
+            f"Questions remaining today: {remaining}/{FREE_DAILY_LIMIT}\n"
+            f"Resets: Tomorrow\n\n"
+            f"{'✅ You can still ask questions!' if can_ask else '⛔ Limit reached! Type /premium to upgrade.'}"
+        )
+
+async def premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
     await update.message.reply_text(
-        f"📊 Your Daily Status\n\n"
-        f"Questions remaining today: {remaining}/{FREE_DAILY_LIMIT}\n"
-        f"Resets: Tomorrow at midnight\n\n"
-        f"{'✅ You can still ask questions!' if can_ask else '⛔ Limit reached! Come back tomorrow.'}"
+        "💎 SmartBot Premium\n\n"
+        f"Price: {PREMIUM_PRICE_BIRR} Birr/month\n\n"
+        "What you get:\n"
+        "✅ Unlimited AI questions\n"
+        "✅ Priority responses\n"
+        "✅ Support Smart Technologies\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "How to upgrade:\n\n"
+        f"1. Send {PREMIUM_PRICE_BIRR} Birr to Telebirr:\n"
+        f"   📱 {YOUR_TELEBIRR_NUMBER}\n"
+        f"   Name: Yeron Dereje\n\n"
+        f"2. Send your payment screenshot to @SmartTechSupport on Telegram\n\n"
+        f"3. Include your Telegram ID: {user.id}\n\n"
+        "4. We will activate your premium within 24 hours!\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Questions? Contact @SmartTechSupport 📩"
     )
+
+# ── Admin Commands ─────────────────────────────────────────────────────────────
+
+async def upgrade_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user.id != ADMIN_ID:
+        await update.message.reply_text("⛔ You are not authorized to use this command.")
+        return
+
+    if not context.args:
+        await update.message.reply_text("Usage: /upgrade [user_id]")
+        return
+
+    try:
+        target_id = int(context.args[0])
+        success = upgrade_to_premium(target_id)
+        if success:
+            await update.message.reply_text(f"✅ User {target_id} upgraded to Premium!")
+            try:
+                await context.bot.send_message(
+                    chat_id=target_id,
+                    text="🎉 Congratulations! Your SmartBot Premium is now ACTIVE!\n\n"
+                         "You now have unlimited questions. Enjoy learning! 🚀"
+                )
+            except:
+                pass
+        else:
+            await update.message.reply_text(f"❌ User {target_id} not found in database.")
+    except ValueError:
+        await update.message.reply_text("❌ Invalid user ID.")
+
+async def downgrade_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user.id != ADMIN_ID:
+        await update.message.reply_text("⛔ You are not authorized to use this command.")
+        return
+
+    if not context.args:
+        await update.message.reply_text("Usage: /downgrade [user_id]")
+        return
+
+    try:
+        target_id = int(context.args[0])
+        downgrade_from_premium(target_id)
+        await update.message.reply_text(f"✅ User {target_id} downgraded to Free.")
+    except ValueError:
+        await update.message.reply_text("❌ Invalid user ID.")
+
+async def list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user.id != ADMIN_ID:
+        await update.message.reply_text("⛔ You are not authorized to use this command.")
+        return
+
+    users = get_all_users()
+    if not users:
+        await update.message.reply_text("No users yet.")
+        return
+
+    text = f"👥 All Users ({len(users)} total)\n\n"
+    for u in users[:20]:  # Show max 20
+        uid, username, first_name, questions, is_premium = u
+        plan = "💎 Premium" if is_premium else "🆓 Free"
+        text += f"{plan} | {first_name} (@{username})\nID: {uid} | Questions today: {questions}\n\n"
+
+    await update.message.reply_text(text)
+
+# ── Bot Handlers ──────────────────────────────────────────────────────────────
 
 async def learn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -284,16 +414,13 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register_user(user.id, user.username or "", user.first_name)
     can_ask, remaining = can_ask_question(user.id)
-
     if not can_ask:
-        await update.message.reply_text(limit_reached_message(user.id))
+        await update.message.reply_text(limit_reached_message())
         return
-
     question = " ".join(context.args)
     if not question:
         await update.message.reply_text("❓ Example: /ask How does machine learning work?")
         return
-
     await update.message.reply_text(f"🔍 Thinking... ({remaining - 1} questions left today)")
     increment_question_count(user.id)
     await update.message.reply_text(ask_gemini(question))
@@ -302,11 +429,9 @@ async def fact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register_user(user.id, user.username or "", user.first_name)
     can_ask, remaining = can_ask_question(user.id)
-
     if not can_ask:
-        await update.message.reply_text(limit_reached_message(user.id))
+        await update.message.reply_text(limit_reached_message())
         return
-
     await update.message.reply_text("⚡ Loading a mind-blowing fact...")
     increment_question_count(user.id)
     result = ask_gemini("Give me one surprising tech fact. Start with an emoji. Keep it 3-5 sentences. No markdown symbols.")
@@ -316,11 +441,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register_user(user.id, user.username or "", user.first_name)
     can_ask, remaining = can_ask_question(user.id)
-
     if not can_ask:
-        await update.message.reply_text(limit_reached_message(user.id))
+        await update.message.reply_text(limit_reached_message())
         return
-
     await update.message.reply_text(f"💭 Thinking... ({remaining - 1} questions left today)")
     increment_question_count(user.id)
     await update.message.reply_text(ask_gemini(update.message.text))
@@ -335,9 +458,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data.startswith("topic:"):
         can_ask, remaining = can_ask_question(user.id)
         if not can_ask:
-            await query.edit_message_text(limit_reached_message(user.id))
+            await query.edit_message_text(limit_reached_message())
             return
-
         topic_key = data.split(":")[1]
         topic_name = TOPICS.get(topic_key, topic_key)
         await query.edit_message_text(f"📖 Loading {topic_name}...")
@@ -388,10 +510,14 @@ async def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("premium", premium))
     app.add_handler(CommandHandler("learn", learn))
     app.add_handler(CommandHandler("quiz", quiz))
     app.add_handler(CommandHandler("ask", ask))
     app.add_handler(CommandHandler("fact", fact))
+    app.add_handler(CommandHandler("upgrade", upgrade_user))
+    app.add_handler(CommandHandler("downgrade", downgrade_user))
+    app.add_handler(CommandHandler("users", list_users))
     app.add_handler(CallbackQueryHandler(handle_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_error_handler(error_handler)
