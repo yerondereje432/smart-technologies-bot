@@ -224,7 +224,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     register_user(user.id, user.username or "", user.first_name)
     await update.message.reply_text(
-        f"👋 Welcome, {user.first_name}! I'm SmartBot — your AI tech tutor! 🚀\n\n"
+        f"👋 Welcome, {user.first_name}! I'm SmartTechBot — your AI tech tutor! 🚀\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "👨‍💼 A message from our Founder & CEO:\n\n"
         "Hi! I'm Yeron Dereje, Founder & CEO of Smart Technologies. "
@@ -233,7 +233,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "I hope this becomes your go-to learning companion! 🌍✨\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         f"You have {FREE_DAILY_LIMIT} free questions per day.\n\n"
-        "Here's what SmartBot can do:\n\n"
+        "Here's what SmartTechBot can do:\n\n"
         "🔹 /learn — Browse technology topics\n"
         "🔹 /quiz — Test your tech knowledge\n"
         "🔹 /ask — Ask me anything about tech\n"
